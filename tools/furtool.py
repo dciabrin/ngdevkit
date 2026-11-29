@@ -834,6 +834,9 @@ def read_instrument(m, nth, bs, smp):
             bs.read(length)
     # for ADPCM sample, populate sample data
     if itype in [37, 38]:
+        if sample == 0xffff:
+            error("ADPCM instrument %02x%s has no sample" % \
+                  (nth, (" (%s)"%name if name else "")))
         ins = {37: make_adpcm_a_instrument,
                38: make_adpcm_b_instrument}[itype](m, smp, sample)
     # generate a ASM name for the instrument or macro
