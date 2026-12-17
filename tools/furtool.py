@@ -558,7 +558,11 @@ def read_fm_instrument(bs, version):
     return ifm
 
 
-def read_macro_data(length, bs):
+def read_macro_data(length, bs, supported=None):
+    # Macros whose code is not in `supported` are not played by
+    # nullsound: skip them (with a warning) instead of letting their
+    # word size, type or loop point stop the conversion. `supported`
+    # is None when the caller plays every macro it is given.
     macros={}
     max_pos = bs.pos + length
     header_len = bs.u2()
@@ -575,24 +579,29 @@ def read_macro_data(length, bs):
         length = bs.u1()
         # loop step. 255 == no loop
         loop = bs.u1()
-        # NOTE: due to how the instruments are edited in the Furnace UI, sometimes
-        # the loop info stays in the module even if it's no longer in sync with
-        # the current data length. Double check the flag before keeping it.
-        if loop != 255 and loop<length:
-            macro_loop = loop
         # unsupported. if loop is enabled, loop until the end
         release = bs.u1()
         # TODO meaning?
         mode = bs.u1()
         msize, mtype = ubits(bs.u1(), [7, 6], [2, 1])
-        assert msize in [0, 1], "macro value should be of type '8-bit unsigned/signed'"
-        assert mtype == 0, "macro should be of type 'sequence'. ADSR or LFO unsupported"
         # TODO unsupported. no delay
         delay = bs.u1()
         # TODO unsupported. same speed as the module tick
         speed = bs.u1()
         header_end = bs.pos
         assert header_end - header_start == header_len
+        if supported is not None and code not in supported:
+            warning("macro element not supported yet: %02x"%code)
+            # word size: 8-bit unsigned/signed, 16-bit or 32-bit signed
+            bs.read(length * [1, 1, 2, 4][msize])
+            continue
+        # NOTE: due to how the instruments are edited in the Furnace UI, sometimes
+        # the loop info stays in the module even if it's no longer in sync with
+        # the current data length. Double check the flag before keeping it.
+        if loop != 255 and loop<length:
+            macro_loop = loop
+        assert msize in [0, 1], "macro value should be of type '8-bit unsigned/signed'"
+        assert mtype == 0, "macro should be of type 'sequence'. ADSR or LFO unsupported"
         data = [bs.u1() for i in range(length)]
         macros[code]=data
     assert bs.pos == max_pos
@@ -653,7 +662,13 @@ def read_ssg_macro(length, bs):
     SSG_USED = True
     autoenv = False
     blocks = {}
-    macros, loop = read_macro_data(length, bs)
+    # the macros nullsound plays for SSG: the ones with a register
+    # offset or a load bit above, plus num/den for auto-env. Pitch,
+    # phase reset and the extended macros (PWM boundary, force
+    # period, env period, timer...) are skipped by read_macro_data.
+    supported = [code_name.index(name) for name in
+                 list(code_offset) + list(code_load_bit) + ["num", "den"]]
+    macros, loop = read_macro_data(length, bs, supported)
 
     # pass: add default values for attributes that are mandatory to output sound
     # vol
@@ -715,7 +730,7 @@ def read_ssg_macro(length, bs):
     tmpblocks={}
     for k in blocks.keys():
         if k not in code_offset:
-            warning("macro element not supported yet: %02x"%code)
+            warning("macro element not supported yet: %s"%k)
         else:
             tmpblocks[code_offset[k]]=blocks[k]
     blocks=tmpblocks
@@ -822,8 +837,8 @@ def read_instrument(m, nth, bs, smp):
         elif feat == b"MA" and itype in [37, 38]:
             # we do not support macros for ADPCM channel yet, but we
             # convert special-case 1-step macros to set a default
-            # volume or default tune.
-            mac, _ = read_macro_data(length, bs)
+            # volume or default tune. Any other macro is skipped.
+            mac, _ = read_macro_data(length, bs, {37: [0], 38: [1]}[itype])
         elif feat == b"NE":
             # NES DPCM tag is present when the instrument
             # uses a PCM sample instead of ADPCM. Skip it
